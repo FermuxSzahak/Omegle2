@@ -33,8 +33,8 @@
 
   <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
   <script>
-    const BACKEND_URL = "https://omegle2-gjqf.onrender.com";
-    const socket = io(BACKEND_URL);
+    // Sunucu ve ön yüz aynı yerde olduğu için direkt bağlayabiliriz
+    const socket = io();
 
     let localStream;
     let peerConnection;
@@ -61,14 +61,13 @@
       document.getElementById('status').innerText = "Eşleşme aranıyor...";
       document.getElementById('startBtn').style.display = "none";
       document.getElementById('skipBtn').style.display = "inline-block";
-      socket.emit('find-pair');
+      socket.emit('find_pair');
     }
 
     function skipPair() {
       closePeer();
-      socket.emit('skip');
       document.getElementById('status').innerText = "Yeni eşleşme aranıyor...";
-      socket.emit('find-pair');
+      socket.emit('find_pair');
     }
 
     function closePeer() {
@@ -80,26 +79,33 @@
       targetSocketId = null;
     }
 
-    socket.on('matched', async ({ targetId, createOffer }) => {
-      targetSocketId = targetId;
+    // Sunucuda sıraya alındığında
+    socket.on('waiting', () => {
+      document.getElementById('status').innerText = "Sıradasınız, eşleşme aranıyor...";
+    });
+
+    // Eşleşme sağlandığında
+    socket.on('paired', async ({ partnerId, initiator }) => {
+      targetSocketId = partnerId;
       document.getElementById('status').innerText = "Eşleştiniz! Bağlantı kuruluyor...";
       createPeerConnection();
 
-      if (createOffer) {
+      if (initiator) {
         const offer = await peerConnection.createOffer();
         await peerConnection.setLocalDescription(offer);
-        socket.emit('signal', { targetId: targetSocketId, signal: offer });
+        socket.emit('signal', { to: targetSocketId, signal: offer });
       }
     });
 
-    socket.on('signal', async ({ senderId, signal }) => {
+    // Görüntü/Ses sinyalleri iletildiğinde
+    socket.on('signal', async ({ from, signal }) => {
       if (!peerConnection) createPeerConnection();
 
       if (signal.type === 'offer') {
         await peerConnection.setRemoteDescription(new RTCSessionDescription(signal));
         const answer = await peerConnection.createAnswer();
         await peerConnection.setLocalDescription(answer);
-        socket.emit('signal', { targetId: senderId, signal: answer });
+        socket.emit('signal', { to: from, signal: answer });
       } else if (signal.type === 'answer') {
         await peerConnection.setRemoteDescription(new RTCSessionDescription(signal));
       } else if (signal.candidate) {
@@ -111,12 +117,22 @@
       }
     });
 
+    // Karşı taraf ayrıldığında
+    socket.on('partner_disconnected', () => {
+      document.getElementById('status').innerText = "Eşleştiğiniz kişi ayrıldı.";
+      closePeer();
+      document.getElementById('startBtn').style.display = "inline-block";
+      document.getElementById('skipBtn').style.display = "none";
+    });
+
     function createPeerConnection() {
       peerConnection = new RTCPeerConnection(configuration);
 
-      localStream.getTracks().forEach(track => {
-        peerConnection.addTrack(track, localStream);
-      });
+      if (localStream) {
+        localStream.getTracks().forEach(track => {
+          peerConnection.addTrack(track, localStream);
+        });
+      }
 
       peerConnection.ontrack = (event) => {
         document.getElementById('remoteVideo').srcObject = event.streams[0];
@@ -125,10 +141,11 @@
 
       peerConnection.onicecandidate = (event) => {
         if (event.candidate && targetSocketId) {
-          socket.emit('signal', { targetId: targetSocketId, signal: { candidate: event.candidate } });
+          socket.emit('signal', { to: targetSocketId, signal: { candidate: event.candidate } });
         }
       };
     }
   </script>
 </body>
 </html>
+
