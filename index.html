@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Omegle2 Chat</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, sans-serif; background: #121212; color: #fff; text-align: center; display: flex; flex-direction: column; height: 100vh; }
+    h1 { padding: 15px; background: #1f1f1f; font-size: 20px; }
+    .video-container { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 10px; justify-content: center; align-items: center; }
+    video { width: 100%; max-width: 500px; height: 220px; background: #000; border-radius: 10px; object-fit: cover; }
+    .controls { padding: 15px; background: #1f1f1f; display: flex; justify-content: center; gap: 10px; }
+    button { padding: 12px 24px; font-size: 16px; font-weight: bold; border: none; border-radius: 5px; cursor: pointer; }
+    #startBtn { background: #28a745; color: white; }
+    #skipBtn { background: #dc3545; color: white; display: none; }
+    #status { padding: 10px; font-size: 14px; color: #aaa; }
+  </style>
+</head>
+<body>
+  <h1>Omegle2 Görüntülü Sohbet</h1>
+  <div id="status">Kameranıza izin verip "Eşleşme Bul" butonuna basın.</div>
+  
+  <div class="video-container">
+    <video id="remoteVideo" autoplay playsinline></video>
+    <video id="localVideo" autoplay playsinline muted></video>
+  </div>
+
+  <div class="controls">
+    <button id="startBtn" onclick="startMatching()">Eşleşme Bul</button>
+    <button id="skipBtn" onclick="skipPair()">Geç (Skip)</button>
+  </div>
+
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script>
+    const BACKEND_URL = "https://omegle2-gjqf.onrender.com";
+    const socket = io(BACKEND_URL);
+
+    let localStream;
+    let peerConnection;
+    let targetSocketId = null;
+
+    const configuration = {
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+    };
+
+    async function initCamera() {
+      if (!localStream) {
+        try {
+          localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+          document.getElementById('localVideo').srcObject = localStream;
+        } catch (err) {
+          alert('Kamera ve mikrofona erişim izni gerekli!');
+          console.error(err);
+        }
+      }
+    }
+
+    async function startMatching() {
+      await initCamera();
+      document.getElementById('status').innerText = "Eşleşme aranıyor...";
+      document.getElementById('startBtn').style.display = "none";
+      document.getElementById('skipBtn').style.display = "inline-block";
+      socket.emit('find-pair');
+    }
+
+    function skipPair() {
+      closePeer();
+      socket.emit('skip');
+      document.getElementById('status').innerText = "Yeni eşleşme aranıyor...";
+      socket.emit('find-pair');
+    }
+
+    function closePeer() {
+      if (peerConnection) {
+        peerConnection.close();
+        peerConnection = null;
+      }
+      document.getElementById('remoteVideo').srcObject = null;
+      targetSocketId = null;
+    }
+
+    socket.on('matched', async ({ targetId, createOffer }) => {
+      targetSocketId = targetId;
+      document.getElementById('status').innerText = "Eşleştiniz! Bağlantı kuruluyor...";
+      createPeerConnection();
+
+      if (createOffer) {
+        const offer = await peerConnection.createOffer();
+        await peerConnection.setLocalDescription(offer);
+        socket.emit('signal', { targetId: targetSocketId, signal: offer });
+      }
+    });
+
+    socket.on('signal', async ({ senderId, signal }) => {
+      if (!peerConnection) createPeerConnection();
+
+      if (signal.type === 'offer') {
+        await peerConnection.setRemoteDescription(new RTCSessionDescription(signal));
+        const answer = await peerConnection.createAnswer();
+        await peerConnection.setLocalDescription(answer);
+        socket.emit('signal', { targetId: senderId, signal: answer });
+      } else if (signal.type === 'answer') {
+        await peerConnection.setRemoteDescription(new RTCSessionDescription(signal));
+      } else if (signal.candidate) {
+        try {
+          await peerConnection.addIceCandidate(new RTCIceCandidate(signal.candidate));
+        } catch (e) {
+          console.error('ICE adayı eklenemedi', e);
+        }
+      }
+    });
+
+    function createPeerConnection() {
+      peerConnection = new RTCPeerConnection(configuration);
+
+      localStream.getTracks().forEach(track => {
+        peerConnection.addTrack(track, localStream);
+      });
+
+      peerConnection.ontrack = (event) => {
+        document.getElementById('remoteVideo').srcObject = event.streams[0];
+        document.getElementById('status').innerText = "Bağlantı kuruldu!";
+      };
+
+      peerConnection.onicecandidate = (event) => {
+        if (event.candidate && targetSocketId) {
+          socket.emit('signal', { targetId: targetSocketId, signal: { candidate: event.candidate } });
+        }
+      };
+    }
+  </script>
+</body>
+</html>
